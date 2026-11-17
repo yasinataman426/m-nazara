@@ -29,41 +29,90 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let isMounted = true;
+    
+    // Fallback safeguard: force stop loading after 1.5 seconds max under any circumstance
+    const timeoutId = setTimeout(() => {
+      if (isMounted) {
+        setLoading(false);
+      }
+    }, 1500);
+
     const initSession = async () => {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
+        // Timeout wrapper for getSession to prevent Chromium lock hangs
+        const sessionPromise = supabase.auth.getSession();
+        const timeoutPromise = new Promise<{ data: { session: null }; error: Error }>((resolve) =>
+          setTimeout(() => resolve({ data: { session: null }, error: new Error('Session timeout') }), 1200)
+        );
+
+        const result = await Promise.race([sessionPromise, timeoutPromise]);
+        const session = result?.data?.session;
+
         if (session?.user) {
-          const dbProfile = await Database.fetchUserProfile(session.user.id);
-          setUser(mapAuthUserToUser(session.user, dbProfile));
+          // Immediately set user from auth session metadata to unblock UI instantly
+          if (isMounted) {
+            setUser(mapAuthUserToUser(session.user));
+            setLoading(false);
+          }
+          // Fetch latest profile asynchronously in background
+          Database.fetchUserProfile(session.user.id).then((dbProfile) => {
+            if (isMounted && dbProfile) {
+              setUser(mapAuthUserToUser(session.user, dbProfile));
+            }
+          }).catch(console.error);
         } else {
-          setUser(null);
+          if (isMounted) {
+            setUser(null);
+            setLoading(false);
+          }
         }
       } catch (error) {
         console.error("Session initialization error:", error);
-        setUser(null);
+        if (isMounted) {
+          setUser(null);
+          setLoading(false);
+        }
       } finally {
-        setLoading(false);
+        if (isMounted) setLoading(false);
       }
     };
 
     initSession();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    // Use synchronous callback without direct async/await to prevent Web Locks deadlocks in Chromium
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!isMounted) return;
       if (session?.user) {
-        const dbProfile = await Database.fetchUserProfile(session.user.id);
-        setUser(mapAuthUserToUser(session.user, dbProfile));
+        setUser(mapAuthUserToUser(session.user));
+        // Defer database fetch outside the auth lock thread
+        setTimeout(() => {
+          if (!isMounted) return;
+          Database.fetchUserProfile(session.user.id).then((dbProfile) => {
+            if (isMounted && dbProfile) {
+              setUser(mapAuthUserToUser(session.user, dbProfile));
+            }
+          }).catch(console.error);
+        }, 0);
       } else {
         setUser(null);
       }
+      setLoading(false);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      isMounted = false;
+      clearTimeout(timeoutId);
+      subscription.unsubscribe();
+    };
   }, []);
 
   const login = async (email: string, password?: string) => {
-    setLoading(true);
     const result = await Database.login(email, password);
-    setLoading(false);
+    // Explicitly update user here to avoid race condition with onAuthStateChange
+    if (result.success && result.user) {
+      setUser(result.user);
+    }
     return { success: result.success, message: result.message, code: result.code };
   };
 
@@ -79,7 +128,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     role: UserRole, 
     status: DebaterStatus
   ) => {
-    setLoading(true);
     const result = await Database.register(
       username, 
       fullName, 
@@ -92,7 +140,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       role, 
       status
     );
-    setLoading(false);
+    if (result.success && result.user) {
+      setUser(result.user);
+    }
     return { success: result.success, message: result.message, code: result.code };
   };
 

@@ -25,11 +25,21 @@ const registerSchema = yup.object().shape({
       return trimmed.includes(' ') && trimmed.split(' ').filter(Boolean).length >= 2;
     })
     .required('Ad Soyad gereklidir.'),
-  username: yup.string().required('Kullanıcı adı gereklidir.'),
+  username: yup.string()
+    .matches(/^[a-zA-Z0-9_.-]+$/, 'Kullanıcı adı sadece harf, rakam, nokta, alt çizgi ve tire içerebilir (boşluk kullanılamaz).')
+    .required('Kullanıcı adı gereklidir.'),
   email: yup.string().email('Geçersiz e-posta formatı.').required('E-posta adresi gereklidir.'),
-  phoneNumber: yup.string().required('Telefon numarası gereklidir.'),
+  phoneNumber: yup.string()
+    .matches(/^[0-9\s\-\+\(\)]+$/, 'Lütfen geçerli bir telefon numarası giriniz.')
+    .required('Telefon numarası gereklidir.'),
   city: yup.string().required('Şehir gereklidir.'),
-  age: yup.number().typeError('Geçerli bir yaş değeri giriniz.').positive('Yaş pozitif olmalıdır.').required('Yaş gereklidir.'),
+  age: yup.number()
+    .typeError('Geçerli bir yaş değeri giriniz.')
+    .positive('Yaş pozitif olmalıdır.')
+    .integer('Yaş tam sayı olmalıdır.')
+    .min(10, 'Yaşınız en az 10 olmalıdır.')
+    .max(100, 'Geçerli bir yaş değeri giriniz.')
+    .required('Yaş gereklidir.'),
   school: yup.string().required('Okul / Üniversite gereklidir.'),
   password: yup.string().min(6, 'Şifre en az 6 karakter olmalıdır.').required('Şifre gereklidir.'),
   passwordConfirm: yup.string().oneOf([yup.ref('password')], 'Şifreler eşleşmiyor.').required('Şifre tekrarı gereklidir.')
@@ -61,15 +71,19 @@ export const AuthPage: React.FC = () => {
   // Loading & Error states
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationErrors({});
     setError(null);
+    setSuccessMessage(null);
+
+    const trimmedEmail = email.trim();
 
     try {
-      await loginSchema.validate({ email, password: loginPassword }, { abortEarly: false });
+      await loginSchema.validate({ email: trimmedEmail, password: loginPassword }, { abortEarly: false });
     } catch (err: any) {
       if (err instanceof yup.ValidationError) {
         const errors: Record<string, string> = {};
@@ -83,14 +97,16 @@ export const AuthPage: React.FC = () => {
 
     setIsLoading(true);
     try {
-      const res = await login(email, loginPassword);
+      const res = await login(trimmedEmail, loginPassword);
       if (!res.success) {
         if (res.code === 'auth/user-not-found' || res.message?.includes('bulunamadı')) {
           setError('Bu e-posta adresi ile kayıtlı bir kullanıcı bulunamadı.');
-        } else if (res.code === 'auth/wrong-password' || res.message?.includes('şifre') || res.message?.includes('Hatalı')) {
-          setError('Girdiğiniz şifre hatalı, lütfen tekrar deneyin.');
+        } else if (res.code === 'auth/wrong-password' || res.message?.includes('şifre') || res.message?.includes('Hatalı') || res.message?.includes('onaylanmamış')) {
+          setError('Girdiğiniz şifre veya e-posta hatalı (veya e-posta adresiniz onaylanmamış olabilir). Lütfen kontrol edip tekrar deneyin.');
         } else if (res.code === 'auth/invalid-credential' || res.code === 'auth/invalid-login-credentials' || res.message?.includes('invalid-credential')) {
           setError('E-posta adresi veya şifre hatalı, lütfen kontrol edip tekrar deneyin.');
+        } else if (res.code === 'auth/email-not-confirmed') {
+          setError(res.message);
         } else {
           setError(res.message || 'Giriş yapılamadı.');
         }
@@ -106,10 +122,24 @@ export const AuthPage: React.FC = () => {
     e.preventDefault();
     setValidationErrors({});
     setError(null);
+    setSuccessMessage(null);
+
+    const trimmedEmail = email.trim();
+    const trimmedUsername = username.trim();
+    const trimmedFullName = fullName.trim();
+    const trimmedPhoneNumber = phoneNumber.trim();
 
     try {
       await registerSchema.validate({
-        fullName, username, email, phoneNumber, city, age: age ? Number(age) : undefined, school, password: registerPassword, passwordConfirm: registerPasswordConfirm
+        fullName: trimmedFullName, 
+        username: trimmedUsername, 
+        email: trimmedEmail, 
+        phoneNumber: trimmedPhoneNumber, 
+        city, 
+        age: age ? Number(age) : undefined, 
+        school, 
+        password: registerPassword, 
+        passwordConfirm: registerPasswordConfirm
       }, { abortEarly: false });
     } catch (err: any) {
       if (err instanceof yup.ValidationError) {
@@ -126,10 +156,10 @@ export const AuthPage: React.FC = () => {
     setIsLoading(true);
     try {
       const res = await register(
-        username,
-        fullName,
-        phoneNumber,
-        email,
+        trimmedUsername,
+        trimmedFullName,
+        trimmedPhoneNumber,
+        trimmedEmail,
         registerPassword,
         city,
         Number(age),
@@ -143,6 +173,10 @@ export const AuthPage: React.FC = () => {
         } else {
           setError(res.message);
         }
+      } else {
+        // Registration successful but user is not logged in (e.g. requires email confirmation)
+        setSuccessMessage(res.message);
+        setTab('login');
       }
     } catch {
       setError('Kayıt oluşturulurken beklenmedik bir hata oluştu.');
@@ -175,6 +209,7 @@ export const AuthPage: React.FC = () => {
             onClick={() => {
               setTab('login');
               setError(null);
+              setSuccessMessage(null);
               setValidationErrors({});
             }}
             disabled={isLoading}
@@ -186,6 +221,7 @@ export const AuthPage: React.FC = () => {
             onClick={() => {
               setTab('register');
               setError(null);
+              setSuccessMessage(null);
               setValidationErrors({});
             }}
             disabled={isLoading}
@@ -199,6 +235,13 @@ export const AuthPage: React.FC = () => {
           <div className="auth-error">
             <AlertCircle size={18} />
             <span>{error}</span>
+          </div>
+        )}
+
+        {/* Success Alert */}
+        {successMessage && (
+          <div className="auth-success" style={{ backgroundColor: 'rgba(16, 185, 129, 0.1)', color: '#10b981', padding: '12px 16px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '24px', border: '1px solid rgba(16, 185, 129, 0.2)' }}>
+            <span style={{ fontSize: '0.95rem', lineHeight: '1.4' }}>{successMessage}</span>
           </div>
         )}
 

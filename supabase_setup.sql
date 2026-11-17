@@ -197,6 +197,11 @@ returns trigger
 security definer
 as $$
 begin
+  -- Auto-confirm the user's email to bypass Supabase dashboard limitations
+  update auth.users
+  set email_confirmed_at = now()
+  where id = new.id;
+
   insert into public.users (
     id, 
     email, 

@@ -174,6 +174,22 @@ export class Database {
       }
 
       if (data.user) {
+        // Even if session is null (due to Supabase's default email confirmation rule),
+        // our database trigger might have auto-confirmed the user! 
+        // Let's try to explicitly sign in to get a session.
+        if (!data.session) {
+           const loginRes = await supabase.auth.signInWithPassword({ email, password });
+           if (loginRes.data?.session) {
+               const dbProfile = await Database.fetchUserProfile(loginRes.data.user.id);
+               return { success: true, message: 'Kayıt başarılı ve otomatik giriş yapıldı.', user: mapAuthUserToUser(loginRes.data.user, dbProfile) };
+           }
+           
+           // If it still fails, fallback to the manual confirmation message
+           if (loginRes.error?.message.includes('Email not confirmed')) {
+               return { success: true, message: 'Kayıt başarılı. Giriş yapabilmek için lütfen e-postanıza gönderilen onay bağlantısına tıklayın.', user: undefined };
+           }
+        }
+        
         // Trigger inserts data to public.users automatically
         return { success: true, message: 'Kayıt başarılı.', user: mapAuthUserToUser(data.user) };
       }
@@ -195,8 +211,11 @@ export class Database {
       });
 
       if (error) {
+        if (error.message.includes('Email not confirmed')) {
+           return { success: false, code: 'auth/email-not-confirmed', message: 'E-posta adresiniz henüz onaylanmamış. Lütfen e-postanızı onaylayın veya test ortamındaysanız Supabase ayarlarından (Authentication -> Providers -> Email) "Confirm Email" seçeneğini kapatın.' };
+        }
         if (error.message.includes('Invalid login credentials')) {
-          return { success: false, code: 'auth/wrong-password', message: 'Girdiğiniz şifre veya e-posta hatalı, lütfen tekrar deneyin.' };
+          return { success: false, code: 'auth/wrong-password', message: 'Girdiğiniz şifre veya e-posta hatalı (veya e-posta adresiniz onaylanmamış olabilir), lütfen tekrar deneyin.' };
         }
         return { success: false, message: 'Veritabanı hatası: ' + error.message };
       }
@@ -221,17 +240,24 @@ export class Database {
     await supabase.auth.signOut();
   }
 
-  // Get all motions
-  static async getMotions(): Promise<Motion[]> {
+  private static cachedMotions: Motion[] | null = null;
+
+  // Get all motions (with in-memory cache)
+  static async getMotions(forceRefresh = false): Promise<Motion[]> {
+    if (!forceRefresh && this.cachedMotions && this.cachedMotions.length > 0) {
+      return this.cachedMotions;
+    }
+
     const { data, error } = await supabase
       .from('motions')
       .select('*');
 
     if (error || !data) {
       console.error('Error fetching motions:', error);
-      return [];
+      return this.cachedMotions || [];
     }
-    return data.map(mapToMotion);
+    this.cachedMotions = data.map(mapToMotion);
+    return this.cachedMotions;
   }
 
   // Add a motion to archive
@@ -262,6 +288,7 @@ export class Database {
         return { success: false, message: 'Konu arşive eklenirken hata oluştu: ' + error.message };
       }
 
+      this.cachedMotions = null; // Invalidate cache
       return { success: true, message: 'Konu başarıyla arşive eklendi.', motion: newMotion };
     } catch (err: any) {
       return { success: false, message: 'Konu ekleme hatası: ' + err.message };
@@ -273,7 +300,8 @@ export class Database {
     const { data, error } = await supabase
       .from('rooms')
       .select('*')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .limit(150);
 
     if (error) {
       console.warn('Error fetching rooms sorted by created_at, using fallback query:', error.message);
@@ -478,20 +506,31 @@ export class Database {
     });
   }
 
-  // Update a room dynamically
-  static async updateRoom(roomId: string, updateFn: (room: RoomState) => void): Promise<{ success: boolean; message: string; room?: RoomState }> {
+  // Update a room dynamically (supports passing knownRoomState to save 1 network roundtrip)
+  static async updateRoom(
+    roomId: string, 
+    updateFn: (room: RoomState) => void,
+    knownRoomState?: RoomState
+  ): Promise<{ success: boolean; message: string; room?: RoomState }> {
     try {
-      const { data: dbRoom, error: fetchError } = await supabase
-        .from('rooms')
-        .select('*')
-        .eq('room_id', roomId)
-        .maybeSingle();
+      let room: RoomState;
 
-      if (fetchError || !dbRoom) {
-        return { success: false, message: 'Oda bulunamadı.' };
+      if (knownRoomState && knownRoomState.roomId === roomId) {
+        // Optimization: deep clone known in-memory state to avoid network fetch
+        room = JSON.parse(JSON.stringify(knownRoomState));
+      } else {
+        const { data: dbRoom, error: fetchError } = await supabase
+          .from('rooms')
+          .select('*')
+          .eq('room_id', roomId)
+          .maybeSingle();
+
+        if (fetchError || !dbRoom) {
+          return { success: false, message: 'Oda bulunamadı.' };
+        }
+
+        room = mapToRoomState(dbRoom);
       }
-
-      const room = mapToRoomState(dbRoom);
 
       updateFn(room);
 

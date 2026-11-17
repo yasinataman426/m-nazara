@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Database } from '../database/database';
-import { RoomPage } from './RoomPage';
+import { Database, mapToRoomState } from '../database/database';
 import { supabase } from '../database/supabaseClient';
 import type { RoomState, Motion, DebateStatus, UserRole } from '../types';
 import { 
@@ -15,8 +14,11 @@ import {
   Search, 
   Trash2, 
   X, 
-  ChevronRight
+  ChevronRight,
+  Loader2
 } from 'lucide-react';
+
+const RoomPage = lazy(() => import('./RoomPage').then(m => ({ default: m.RoomPage })));
 
 interface LobbyPageProps {
   selectedRoomId: string | null;
@@ -113,6 +115,31 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({ selectedRoomId, setSelecte
     setVisibleMotionsCount(10);
   }, [searchQuery, categoryFilter]);
 
+  const roomsDebounceRef = useRef<any>(null);
+  const motionsDebounceRef = useRef<any>(null);
+
+  const loadRooms = async () => {
+    try {
+      const roomsData = await Database.getRooms();
+      setRooms(roomsData);
+    } catch (err) {
+      console.error('Error loading rooms:', err);
+    }
+  };
+
+  const loadMotions = async (force = false) => {
+    try {
+      const motionsData = await Database.getMotions(force);
+      setMotions(motionsData);
+    } catch (err) {
+      console.error('Error loading motions:', err);
+    }
+  };
+
+  const loadData = async () => {
+    await Promise.all([loadRooms(), loadMotions()]);
+  };
+
   // Load data on init and set up Supabase Realtime subscriptions
   useEffect(() => {
     loadData();
@@ -123,36 +150,38 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({ selectedRoomId, setSelecte
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'rooms' },
-        () => {
-          loadData();
+        (payload: any) => {
+          // Instant in-place state updates (0 network latency)
+          if (payload.eventType === 'INSERT' && payload.new) {
+            const newRoom = mapToRoomState(payload.new);
+            setRooms(prev => [newRoom, ...prev.filter(r => r.roomId !== newRoom.roomId)]);
+          } else if (payload.eventType === 'UPDATE' && payload.new) {
+            const updatedRoom = mapToRoomState(payload.new);
+            setRooms(prev => prev.map(r => r.roomId === updatedRoom.roomId ? updatedRoom : r));
+          } else if (payload.eventType === 'DELETE' && payload.old) {
+            setRooms(prev => prev.filter(r => r.roomId !== payload.old.room_id));
+          } else {
+            if (roomsDebounceRef.current) clearTimeout(roomsDebounceRef.current);
+            roomsDebounceRef.current = setTimeout(loadRooms, 300);
+          }
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'motions' },
         () => {
-          loadData();
+          if (motionsDebounceRef.current) clearTimeout(motionsDebounceRef.current);
+          motionsDebounceRef.current = setTimeout(() => loadMotions(true), 300);
         }
       )
       .subscribe();
 
     return () => {
+      if (roomsDebounceRef.current) clearTimeout(roomsDebounceRef.current);
+      if (motionsDebounceRef.current) clearTimeout(motionsDebounceRef.current);
       supabase.removeChannel(channel);
     };
   }, []);
-
-  const loadData = async () => {
-    try {
-      const [roomsData, motionsData] = await Promise.all([
-        Database.getRooms(),
-        Database.getMotions()
-      ]);
-      setRooms(roomsData);
-      setMotions(motionsData);
-    } catch (err) {
-      console.error('Error loading lobby data:', err);
-    }
-  };
 
   if (!user) return null;
 
@@ -300,10 +329,17 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({ selectedRoomId, setSelecte
 
   if (selectedRoomId) {
     return (
-      <RoomPage 
-        roomId={selectedRoomId} 
-        onLeave={() => handleLeaveRoom(selectedRoomId)} 
-      />
+      <Suspense fallback={
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '80vh', gap: '16px' }}>
+          <Loader2 className="animate-spin" size={36} style={{ color: 'var(--color-primary)' }} />
+          <span style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Oda yükleniyor...</span>
+        </div>
+      }>
+        <RoomPage 
+          roomId={selectedRoomId} 
+          onLeave={() => handleLeaveRoom(selectedRoomId)} 
+        />
+      </Suspense>
     );
   }
 

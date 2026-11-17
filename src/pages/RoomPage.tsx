@@ -145,6 +145,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
   const autoPausedRef = useRef<boolean>(false);
   const hasAcceptedPoiRef = useRef<boolean>(false);
   const poiWarningShownRef = useRef<boolean>(false);
+  const isExpiringPoiRef = useRef<boolean>(false);
 
   // Determine user seat/role
   const isJuryOrAdmin = user ? (user.role === 'jury' || user.role === 'admin') : false;
@@ -277,6 +278,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
   useEffect(() => {
     if (!room?.activePoi) {
       setPoiRemaining(null);
+      isExpiringPoiRef.current = false;
       return;
     }
     
@@ -334,20 +336,28 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
         // Auto expire active POI request if expired
         if (isJuryOrAdmin && room.activePoi && room.activePoi.status === 'pending') {
           const poiAge = getSyncedNow() - room.activePoi.requestedAt;
-          if (poiAge > 15000) {
+          if (poiAge > 15000 && !isExpiringPoiRef.current) {
+            isExpiringPoiRef.current = true;
             Database.updateRoom(roomId, (r) => {
               r.activePoi = null;
-            }).catch(err => console.error("Error auto-expiring POI:", err));
+            }, room).catch(err => {
+              console.error("Error auto-expiring POI:", err);
+              isExpiringPoiRef.current = false;
+            });
           }
         }
         
         // Auto expire accepted POI floor after 15 seconds
         if (isJuryOrAdmin && room.activePoi && room.activePoi.status === 'accepted' && room.activePoi.acceptedAt) {
           const acceptedAge = getSyncedNow() - room.activePoi.acceptedAt;
-          if (acceptedAge > 15000) {
+          if (acceptedAge > 15000 && !isExpiringPoiRef.current) {
+            isExpiringPoiRef.current = true;
             Database.updateRoom(roomId, (r) => {
               r.activePoi = null;
-            }).catch(err => console.error("Error auto-expiring POI floor:", err));
+            }, room).catch(err => {
+              console.error("Error auto-expiring POI floor:", err);
+              isExpiringPoiRef.current = false;
+            });
           }
         }
       };
@@ -541,7 +551,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
           };
         }
       });
-    });
+    }, room);
 
     if (res.success && res.room) {
       setRoom(res.room);
@@ -559,7 +569,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
       
       if (p1) p1.assignedSpeakerRole = role2;
       if (p2) p2.assignedSpeakerRole = role1;
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -584,7 +594,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
           joinedAt: getSyncedNow()
         };
       }
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -593,7 +603,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
       if (r.participants[user.id]) {
         r.participants[user.id].assignedSpeakerRole = null;
       }
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -621,7 +631,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
         if (r.participants[user.id]) {
           r.participants[user.id].isMuted = !newState;
         }
-      });
+      }, room);
       if (res.success && res.room) setRoom(res.room);
     }
   };
@@ -635,7 +645,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
     const res = await Database.updateRoom(roomId, (r) => {
       r.status = 'preparation';
       r.prepStartedAt = getSyncedNow();
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -646,14 +656,14 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
       r.activeSpeaker = 'PM'; // automatically start PM
       r.timer = { status: 'idle', elapsedSeconds: 0, startedAt: null, pausedAt: null };
       r.activePoi = null;
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
   const handleRevealMotion = async () => {
     const res = await Database.updateRoom(roomId, (r) => {
       r.isMotionReleased = true;
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -674,7 +684,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
         r.timer = { status: 'idle', elapsedSeconds: 0, startedAt: null, pausedAt: null };
         r.activePoi = null;
       }
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -695,7 +705,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
       await Database.updateRoom(roomId, (r) => {
         r.timer.status = 'running';
         r.timer.startedAt = getSyncedNow() - (r.timer.elapsedSeconds * 1000);
-      });
+      }, room);
     } catch (err) {
       console.error("Error starting timer on database:", err);
     }
@@ -719,7 +729,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
         r.timer.status = 'paused';
         r.timer.elapsedSeconds = localElapsed;
         r.timer.startedAt = null;
-      });
+      }, room);
     } catch (err) {
       console.error("Error pausing timer on database:", err);
     }
@@ -743,7 +753,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
       await Database.updateRoom(roomId, (r) => {
         r.timer = { status: 'idle', elapsedSeconds: 0, startedAt: null, pausedAt: null };
         r.activePoi = null;
-      });
+      }, room);
     } catch (err) {
       console.error("Error resetting timer on database:", err);
     }
@@ -762,7 +772,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
         acceptedAt: null,
         status: 'pending'
       };
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -772,14 +782,14 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
         r.activePoi.status = 'accepted';
         r.activePoi.acceptedAt = getSyncedNow();
       }
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
   const handleDeclinePoi = async () => {
     const res = await Database.updateRoom(roomId, (r) => {
       r.activePoi = null;
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
@@ -797,7 +807,7 @@ export const RoomPage: React.FC<RoomPageProps> = ({ roomId, onLeave }) => {
           timestamp: getSyncedNow()
         });
       }
-    });
+    }, room);
     if (res.success && res.room) setRoom(res.room);
   };
 
